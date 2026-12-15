@@ -7,10 +7,10 @@
 # START
 #   -> Current Bangladesh local date
 #   -> DSE official date
-#       MATCH     -> wait until 2:40 PM -> collect
+#       MATCH     -> wait until 3:05 PM -> collect
 #       NO MATCH  -> STOP
 #
-# 2:40 PM
+# 3:05 PM
 #   -> DSE Day End Archive: DSE stocks OHLC + Volume
 #   -> Existing SME source: SME stocks
 #   -> ATB source: ATB stocks
@@ -19,7 +19,7 @@
 #   -> Final validation
 #   -> YYYY/MM/DSE_EOD_YYYY-MM-DD.csv
 #
-# 2:40 failure -> retry at 2:45 PM -> final retry at 2:50 PM -> failure = STOP
+# 3:05 failure -> retry at 3:10 PM -> final retry at 3:15 PM -> failure = STOP
 #
 # NO:
 #   - intraday DSE stock source
@@ -75,9 +75,9 @@ LANKABANGLA_PRICEFILE_URL = (
 BD_TZ = ZoneInfo("Asia/Dhaka")
 DATE_FMT = "%Y-%m-%d"
 
-FEED_TIME = dt_time(14, 40)
-RETRY_TIME = dt_time(14, 45)
-FINAL_RETRY_TIME = dt_time(14, 50)
+FEED_TIME = dt_time(15, 5)
+RETRY_TIME = dt_time(15, 10)
+FINAL_RETRY_TIME = dt_time(15, 15)
 
 MAX_ATTEMPTS = 3
 
@@ -2536,7 +2536,7 @@ def run_normal():
         print()
         print("=" * 70)
         print(
-            "WAITING FOR 2:40 PM BEFORE DATE CHECK"
+            "WAITING FOR 3:05 PM BEFORE DATE CHECK"
         )
         print("=" * 70)
 
@@ -2548,7 +2548,7 @@ def run_normal():
         )
 
         print(
-            "Scheduled feed : 02:40 PM"
+            "Scheduled feed : 03:05 PM"
         )
 
         time.sleep(
@@ -2605,9 +2605,9 @@ def run_normal():
         return 0
 
     # ------------------------------------------------------------
-    # Attempt 1: 2:40 PM
-    # Attempt 2: 2:45 PM if needed
-    # Attempt 3: 2:50 PM if needed
+    # Attempt 1: 3:05 PM
+    # Attempt 2: 3:10 PM if needed
+    # Attempt 3: 3:15 PM if needed
     # ------------------------------------------------------------
 
     for attempt in range(
@@ -2679,7 +2679,7 @@ def run_normal():
             if wait_seconds > 0:
 
                 print(
-                    "Retrying at 02:45 PM..."
+                    "Retrying at 03:10 PM..."
                 )
 
                 time.sleep(
@@ -2689,7 +2689,7 @@ def run_normal():
             else:
 
                 print(
-                    "2:45 PM has passed; "
+                    "3:10 PM has passed; "
                     "performing the retry now."
                 )
 
@@ -2707,7 +2707,7 @@ def run_normal():
             if wait_seconds > 0:
 
                 print(
-                    "Final retrying at 02:50 PM..."
+                    "Final retrying at 03:15 PM..."
                 )
 
                 time.sleep(
@@ -2717,7 +2717,7 @@ def run_normal():
             else:
 
                 print(
-                    "2:50 PM has passed; "
+                    "3:15 PM has passed; "
                     "performing the final retry now."
                 )
 
