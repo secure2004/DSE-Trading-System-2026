@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
 
   schedule:
-    # 09:05 UTC = 15:05 Bangladesh time
+    # 03:35 UTC = 09:35 Bangladesh time
     # Run daily so special Friday/Saturday DSE sessions are not missed.
-    # The feeder starts after the DSE market close and checks the official session date.
-    - cron: "5 9 * * *"
+    # The feeder waits until 3:05 PM Bangladesh time before checking the official session date.
+    - cron: "35 3 * * *"
 
 permissions:
   contents: write
