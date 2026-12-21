@@ -15,7 +15,7 @@
 #   -> Existing SME source: SME stocks
 #   -> ATB source: ATB stocks
 #   -> Combine DSE + SME + ATB
-#   -> LankaBangla: DSEX / DSES / DS30
+#   -> DSE official index-history API: DSEX / DS30 / DSES
 #   -> Final validation
 #   -> YYYY/MM/DSE_EOD_YYYY-MM-DD.csv
 #
@@ -68,9 +68,8 @@ DSE_ARCHIVE_API_URL = "https://dse.com.bd/api/live/data-archive/day-end"
 SME_HTML_URL = "https://sme.dsebd.org/sme_latest_share_price_scroll_by_ltp.php"
 ATB_HTML_URL = "https://atb.dsebd.org/latest_share_price_scroll_l.php"
 
-LANKABANGLA_PRICEFILE_URL = (
-    "https://www.lankabd.com/Home/PriceFile?dateinp={}"
-)
+DSE_INDEX_HISTORY_API_URL = "https://www.dse.com.bd/api/live/index-history"
+DSE_RECENT_MARKET_INFO_API_URL = "https://www.dse.com.bd/api/live/recent-market-info"
 
 BD_TZ = ZoneInfo("Asia/Dhaka")
 DATE_FMT = "%Y-%m-%d"
@@ -1406,430 +1405,258 @@ def combine_dse_sme_atb(
 
 
 # ================================================================
-# 5. LANKABANGLA DSEX / DSES / DS30 INDEX DATA
+# 5. DSE OFFICIAL DSEX / DS30 / DSES INDEX DATA
 # ================================================================
 
-def get_lankabangla_indices(
+def get_dse_indices(
     trading_date,
 ):
     print()
     print("=" * 70)
-    print("4. LANKABANGLA DSEX / DSES / DS30")
+    print("4. DSE OFFICIAL DSEX / DS30 / DSES")
     print("=" * 70)
 
-    url = LANKABANGLA_PRICEFILE_URL.format(
-        trading_date
-    )
+    index_url = DSE_INDEX_HISTORY_API_URL
+    market_url = DSE_RECENT_MARKET_INFO_API_URL
+
+    records = []
+    wanted = ["DSEX", "DS30", "DSES"]
 
     try:
-        print(
-            "LankaBangla URL:",
-            url,
-        )
+        # --------------------------------------------------------
+        # Fetch complete intraday index points for each index.
+        # DSE's 1D endpoint returns the full trading-session series.
+        # Follow a cursor when supplied; stop on an empty page.
+        # --------------------------------------------------------
 
-        response = requests.get(
-            url,
-            headers=DSE_HEADERS,
+        for symbol in wanted:
+            print()
+            print("Fetching DSE index:", symbol)
+
+            params = {
+                "code": symbol,
+                "range": "1D",
+            }
+
+            all_points = []
+            seen_cursors = set()
+
+            for page_number in range(1, 11):
+                response = requests.get(
+                    index_url,
+                    params=params,
+                    headers={
+                        **DSE_HEADERS,
+                        "Accept": "application/json",
+                    },
+                    timeout=45,
+                    verify=False,
+                )
+                response.raise_for_status()
+                payload = response.json()
+
+                session = payload.get("session") or {}
+                session_date = (
+                    session.get("sessionDate")
+                    or session.get("date")
+                    or payload.get("day")
+                )
+
+                if session_date and str(session_date)[:10] != trading_date:
+                    raise RuntimeError(
+                        f"DSE {symbol} session date mismatch: "
+                        f"expected {trading_date}, got {session_date}"
+                    )
+
+                points = payload.get("points") or []
+                if not points:
+                    break
+
+                all_points.extend(points)
+                cursor = payload.get("cursor")
+
+                if cursor is None or str(cursor) in seen_cursors:
+                    break
+
+                seen_cursors.add(str(cursor))
+                params = {
+                    "code": symbol,
+                    "range": "1D",
+                    "cursor": cursor,
+                }
+
+            # Deduplicate overlapping pages using the source timestamp.
+            unique_points = {}
+            for point in all_points:
+                timestamp = point.get("t")
+                value = safe_float(point.get("value"))
+                if timestamp is None or value <= 0:
+                    continue
+                unique_points[str(timestamp)] = {
+                    "t": timestamp,
+                    "value": value,
+                }
+
+            points = list(unique_points.values())
+
+            if not points:
+                raise RuntimeError(
+                    f"No DSE intraday points returned for {symbol}"
+                )
+
+            # Keep source order; DSE returns points chronologically.
+            # If timestamps include dates, reject points from other dates.
+            filtered_points = []
+            for point in points:
+                timestamp = str(point["t"])
+                if re.search(r"\\d{4}-\\d{2}-\\d{2}", timestamp):
+                    point_date = timestamp[:10]
+                    if point_date != trading_date:
+                        continue
+                filtered_points.append(point)
+
+            if not filtered_points:
+                raise RuntimeError(
+                    f"No {symbol} points for trading date {trading_date}"
+                )
+
+            values = [
+                safe_float(point["value"])
+                for point in filtered_points
+            ]
+
+            open_value = values[0]
+            high_value = max(values)
+            low_value = min(values)
+            close_value = values[-1]
+
+            records.append({
+                "Ticker": symbol,
+                "Date": trading_date,
+                "Open": open_value,
+                "High": high_value,
+                "Low": low_value,
+                "Close": close_value,
+                "Volume": 0,
+            })
+
+            print(
+                f"{symbol}: points={len(filtered_points)} "
+                f"O={open_value:.5f} H={high_value:.5f} "
+                f"L={low_value:.5f} C={close_value:.5f}"
+            )
+
+        # --------------------------------------------------------
+        # Fetch market-wide volume for the exact trading date.
+        # Market-wide volume is stored ONLY in the DSEX row.
+        # DS30 and DSES have Volume = 0.
+        # --------------------------------------------------------
+
+        volume_response = requests.get(
+            market_url,
+            params={
+                "from": trading_date,
+                "to": trading_date,
+            },
+            headers={
+                **DSE_HEADERS,
+                "Accept": "application/json",
+            },
             timeout=45,
             verify=False,
         )
+        volume_response.raise_for_status()
+        volume_payload = volume_response.json()
 
-        response.raise_for_status()
+        market_rows = volume_payload.get("rows") or []
+        matching_rows = []
 
-        print(
-            "LankaBangla HTTP Status:",
-            response.status_code,
-        )
+        for market_row in market_rows:
+            row_date = str(market_row.get("date", ""))[:10]
+            if row_date == trading_date:
+                matching_rows.append(market_row)
 
-        print(
-            "LankaBangla Response Size:",
-            len(response.content),
-            "bytes",
-        )
-
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser",
-        )
-
-        table = soup.find(
-            "table",
-            id="pricefiletable",
-        )
-
-        if table is None:
+        if len(matching_rows) != 1:
             raise RuntimeError(
-                "LankaBangla pricefiletable "
-                "not found"
+                "DSE recent-market-info must return exactly one "
+                f"row for {trading_date}; got {len(matching_rows)}"
             )
 
-        rows = table.find_all("tr")
+        market_volume = safe_int(
+            matching_rows[0].get("volume")
+        )
 
-        if len(rows) < 2:
+        if market_volume <= 0:
             raise RuntimeError(
-                "LankaBangla PriceFile "
-                "contains no data rows"
+                f"Invalid DSE market-wide volume: {market_volume}"
             )
 
-        # --------------------------------------------------------
-        # Detect columns from PriceFile header.
-        # --------------------------------------------------------
+        result = pd.DataFrame(records)
 
-        header_cells = rows[0].find_all(
-            ["th", "td"]
-        )
-
-        headers = [
-            clean_text(
-                cell.get_text(
-                    " ",
-                    strip=True,
-                )
-            )
-            for cell in header_cells
-        ]
-
-        print(
-            "LankaBangla columns:",
-            headers,
-        )
-
-        normalized_headers = [
-            norm(x)
-            for x in headers
-        ]
-
-        def get_position(*names):
-            for name in names:
-                key = norm(name)
-
-                if key in normalized_headers:
-                    return normalized_headers.index(
-                        key
-                    )
-
-            return None
-
-        symbol_pos = get_position(
-            "SYMBOL"
-        )
-
-        date_pos = get_position(
-            "DATE"
-        )
-
-        open_pos = get_position(
-            "OPEN"
-        )
-
-        high_pos = get_position(
-            "HIGH"
-        )
-
-        low_pos = get_position(
-            "LOW"
-        )
-
-        close_pos = get_position(
-            "CLOSE"
-        )
-
-        volume_pos = get_position(
-            "VOLUME"
-        )
-
-        required_positions = [
-            symbol_pos,
-            date_pos,
-            open_pos,
-            high_pos,
-            low_pos,
-            close_pos,
-            volume_pos,
-        ]
-
-        if any(
-            pos is None
-            for pos in required_positions
-        ):
+        if len(result) != 3 or set(result["Ticker"]) != set(wanted):
             raise RuntimeError(
-                "Required LankaBangla "
-                "columns are missing"
+                "DSE index API did not return exactly DSEX, DS30 and DSES"
             )
-
-        # --------------------------------------------------------
-        # Extract only DSEX / DSES / DS30.
-        # --------------------------------------------------------
-
-        wanted = {
-            "DSEX",
-            "DSES",
-            "DS30",
-        }
-
-        records = []
-
-        for row in rows[1:]:
-
-            cells = row.find_all("td")
-
-            if len(cells) <= max(
-                required_positions
-            ):
-                continue
-
-            values = [
-                clean_text(
-                    cell.get_text(
-                        " ",
-                        strip=True,
-                    )
-                )
-                for cell in cells
-            ]
-
-            symbol = (
-                values[symbol_pos]
-                .strip()
-                .upper()
-            )
-
-            if symbol not in wanted:
-                continue
-
-            source_date = clean_text(
-                values[date_pos]
-            )
-
-            parsed_source_date = pd.to_datetime(
-                source_date,
-                errors="coerce",
-                dayfirst=False,
-            )
-
-            if pd.isna(
-                parsed_source_date
-            ):
-                parsed_source_date = pd.to_datetime(
-                    source_date,
-                    errors="coerce",
-                    dayfirst=True,
-                )
-
-            if pd.isna(
-                parsed_source_date
-            ):
-                raise RuntimeError(
-                    f"Invalid LankaBangla date "
-                    f"for {symbol}: "
-                    f"{source_date}"
-                )
-
-            parsed_date = (
-                parsed_source_date
-                .strftime(DATE_FMT)
-            )
-
-            if parsed_date != trading_date:
-                raise RuntimeError(
-                    f"LankaBangla date mismatch "
-                    f"for {symbol}: "
-                    f"expected {trading_date}, "
-                    f"got {parsed_date}"
-                )
-
-            records.append(
-                {
-                    "Ticker": symbol,
-                    "Date": parsed_date,
-                    "Open": safe_float(
-                        values[open_pos]
-                    ),
-                    "High": safe_float(
-                        values[high_pos]
-                    ),
-                    "Low": safe_float(
-                        values[low_pos]
-                    ),
-                    "Close": safe_float(
-                        values[close_pos]
-                    ),
-                    "Volume": safe_int(
-                        values[volume_pos]
-                    ),
-                }
-            )
-
-        if not records:
-            raise RuntimeError(
-                "DSEX/DSES/DS30 not found "
-                "in LankaBangla PriceFile"
-            )
-
-        result = pd.DataFrame(
-            records
-        )
-
-        # --------------------------------------------------------
-        # Exactly one row per index.
-        # --------------------------------------------------------
-
-        if result["Ticker"].duplicated().any():
-
-            duplicates = result.loc[
-                result["Ticker"].duplicated(),
-                "Ticker",
-            ].tolist()
-
-            raise RuntimeError(
-                "Duplicate LankaBangla "
-                "index rows found: "
-                + ", ".join(duplicates)
-            )
-
-        missing = (
-            wanted
-            - set(result["Ticker"])
-        )
-
-        if missing:
-            raise RuntimeError(
-                "Missing LankaBangla indexes: "
-                + ", ".join(
-                    sorted(missing)
-                )
-            )
-
-        if len(result) != 3:
-            raise RuntimeError(
-                "Expected 3 LankaBangla "
-                f"index rows, got {len(result)}"
-            )
-
-        # --------------------------------------------------------
-        # Validate OHLC and volume.
-        # --------------------------------------------------------
-
-        for _, row in result.iterrows():
-
-            symbol = row["Ticker"]
-
-            for field in (
-                "Open",
-                "High",
-                "Low",
-                "Close",
-            ):
-
-                if (
-                    pd.isna(row[field])
-                    or row[field] <= 0
-                ):
-                    raise RuntimeError(
-                        f"Invalid {symbol} "
-                        f"{field}: "
-                        f"{row[field]}"
-                    )
-
-            if row["High"] < row["Low"]:
-                raise RuntimeError(
-                    f"Invalid {symbol}: "
-                    f"High < Low"
-                )
-
-            if not (
-                row["Low"]
-                <= row["Open"]
-                <= row["High"]
-            ):
-                raise RuntimeError(
-                    f"Invalid {symbol}: "
-                    f"Open outside "
-                    f"High/Low range"
-                )
-
-            if not (
-                row["Low"]
-                <= row["Close"]
-                <= row["High"]
-            ):
-                raise RuntimeError(
-                    f"Invalid {symbol}: "
-                    f"Close outside "
-                    f"High/Low range"
-                )
-
-            if row["Volume"] < 0:
-                raise RuntimeError(
-                    f"Invalid {symbol}: "
-                    f"negative volume"
-                )
-
-        # --------------------------------------------------------
-        # Volume convention.
-        #
-        # LankaBangla PriceFile provides the same
-        # market volume for DSEX, DSES and DS30.
-        #
-        # Keep market volume only on DSEX.
-        # DSES and DS30 receive Volume = 0.
-        # --------------------------------------------------------
 
         result.loc[
-            result["Ticker"].isin(
-                ["DSES", "DS30"]
-            ),
+            result["Ticker"] == "DSEX",
+            "Volume",
+        ] = market_volume
+
+        result.loc[
+            result["Ticker"].isin(["DS30", "DSES"]),
             "Volume",
         ] = 0
 
-        result["Volume"] = (
-            result["Volume"]
-            .fillna(0)
-            .astype("int64")
-        )
-
         # --------------------------------------------------------
-        # Standard index order.
-        #
-        # IMPORTANT:
-        # Final CSV requirement is:
-        # DSEX, DS30, DSES
+        # Validate OHLC values and exact trading date.
         # --------------------------------------------------------
 
-        index_order = [
-            "DSEX",
-            "DS30",
-            "DSES",
-        ]
+        for _, row in result.iterrows():
+            symbol = row["Ticker"]
 
+            if row["Date"] != trading_date:
+                raise RuntimeError(
+                    f"DSE date mismatch for {symbol}: {row['Date']}"
+                )
+
+            for field in ("Open", "High", "Low", "Close"):
+                if pd.isna(row[field]) or row[field] <= 0:
+                    raise RuntimeError(
+                        f"Invalid DSE {symbol} {field}: {row[field]}"
+                    )
+
+            if row["High"] < row["Low"]:
+                raise RuntimeError(f"Invalid {symbol}: High < Low")
+
+            if not row["Low"] <= row["Open"] <= row["High"]:
+                raise RuntimeError(
+                    f"Invalid {symbol}: Open outside High/Low range"
+                )
+
+            if not row["Low"] <= row["Close"] <= row["High"]:
+                raise RuntimeError(
+                    f"Invalid {symbol}: Close outside High/Low range"
+                )
+
+        result["Volume"] = result["Volume"].fillna(0).astype("int64")
+
+        index_order = ["DSEX", "DS30", "DSES"]
         result["Ticker"] = pd.Categorical(
             result["Ticker"],
             categories=index_order,
             ordered=True,
         )
-
         result = (
-            result
-            .sort_values("Ticker")
+            result.sort_values("Ticker")
             .reset_index(drop=True)
         )
-
-        result["Ticker"] = (
-            result["Ticker"]
-            .astype(str)
-        )
-
-        result = result[
-            EXPECTED_COLUMNS
-        ]
+        result["Ticker"] = result["Ticker"].astype(str)
+        result = result[EXPECTED_COLUMNS]
 
         print()
-        print(
-            "LankaBangla Index Summary:"
-        )
-
+        print("DSE OFFICIAL INDEX SUMMARY:")
         for _, row in result.iterrows():
-
             print(
                 f"{row['Ticker']}: "
                 f"O={row['Open']:.5f} "
@@ -1840,24 +1667,12 @@ def get_lankabangla_indices(
             )
 
         print()
-        print(
-            "LankaBangla DSEX / DSES / "
-            "DS30 validation PASSED."
-        )
-
+        print("DSE DSEX / DS30 / DSES validation PASSED.")
         return result
 
     except Exception as exc:
-
-        logging.exception(
-            "LankaBangla index collection failed"
-        )
-
-        print(
-            "LANKABANGLA INDEX ERROR:",
-            exc,
-        )
-
+        logging.exception("DSE official index collection failed")
+        print("DSE INDEX ERROR:", exc)
         return None
 
 
@@ -1877,7 +1692,7 @@ def build_final_dataset(
 
     if index_df is None or index_df.empty:
         raise RuntimeError(
-            "LankaBangla index data missing"
+            "DSE official index data missing"
         )
 
     expected = EXPECTED_COLUMNS
@@ -2421,16 +2236,16 @@ def collect_and_publish():
         )
 
     # ------------------------------------------------------------
-    # LankaBangla DSEX / DSES / DS30
+    # DSE official DSEX / DS30 / DSES
     # ------------------------------------------------------------
 
-    index_df = get_lankabangla_indices(
+    index_df = get_dse_indices(
         trading_date
     )
 
     if index_df is None:
         raise RuntimeError(
-            "LankaBangla index collection failed"
+            "DSE official index collection failed"
         )
 
     # ------------------------------------------------------------
