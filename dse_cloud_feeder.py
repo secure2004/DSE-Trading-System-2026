@@ -68,7 +68,7 @@ DSE_ARCHIVE_API_URL = "https://dse.com.bd/api/live/data-archive/day-end"
 SME_HTML_URL = "https://sme.dsebd.org/sme_latest_share_price_scroll_by_ltp.php"
 ATB_HTML_URL = "https://atb.dsebd.org/latest_share_price_scroll_l.php"
 
-DSE_INDEX_HISTORY_API_URL = "https://www.dse.com.bd/api/live/index-history"
+DSE_INDEX_INTRADAY_API_URL = "https://www.dse.com.bd/api/live/index-intraday"
 DSE_RECENT_MARKET_INFO_API_URL = "https://www.dse.com.bd/api/live/recent-market-info"
 
 BD_TZ = ZoneInfo("Asia/Dhaka")
@@ -1416,7 +1416,7 @@ def get_dse_indices(
     print("4. DSE OFFICIAL DSEX / DS30 / DSES")
     print("=" * 70)
 
-    index_url = DSE_INDEX_HISTORY_API_URL
+    index_url = DSE_INDEX_INTRADAY_API_URL
     market_url = DSE_RECENT_MARKET_INFO_API_URL
 
     records = []
@@ -1425,23 +1425,20 @@ def get_dse_indices(
     try:
         # --------------------------------------------------------
         # Fetch complete intraday index points for each index.
-        # DSE's 1D endpoint returns the full trading-session series.
-        # Follow a cursor when supplied; stop on an empty page.
+        # Verified endpoint: /api/live/index-intraday
+        # Pagination uses the "after" parameter with response.cursor.
         # --------------------------------------------------------
 
         for symbol in wanted:
             print()
             print("Fetching DSE index:", symbol)
 
-            params = {
-                "code": symbol,
-                "range": "1D",
-            }
+            params = {"code": symbol}
 
-            all_points = []
+            all_points = {}
             seen_cursors = set()
 
-            for page_number in range(1, 11):
+            for page_number in range(1, 21):
                 response = requests.get(
                     index_url,
                     params=params,
@@ -1457,9 +1454,9 @@ def get_dse_indices(
 
                 session = payload.get("session") or {}
                 session_date = (
-                    session.get("sessionDate")
+                    payload.get("day")
+                    or session.get("sessionDate")
                     or session.get("date")
-                    or payload.get("day")
                 )
 
                 if session_date and str(session_date)[:10] != trading_date:
@@ -1469,35 +1466,30 @@ def get_dse_indices(
                     )
 
                 points = payload.get("points") or []
-                if not points:
-                    break
 
-                all_points.extend(points)
+                for point in points:
+                    timestamp = point.get("t")
+                    value = safe_float(point.get("value"))
+                    if timestamp is None or value <= 0:
+                        continue
+                    all_points[str(timestamp)] = {
+                        "t": timestamp,
+                        "value": value,
+                    }
+
                 cursor = payload.get("cursor")
-
-                if cursor is None or str(cursor) in seen_cursors:
+                if not cursor or str(cursor) in seen_cursors:
                     break
 
                 seen_cursors.add(str(cursor))
                 params = {
                     "code": symbol,
-                    "range": "1D",
-                    "cursor": cursor,
+                    "after": cursor,
                 }
 
-            # Deduplicate overlapping pages using the source timestamp.
-            unique_points = {}
-            for point in all_points:
-                timestamp = point.get("t")
-                value = safe_float(point.get("value"))
-                if timestamp is None or value <= 0:
-                    continue
-                unique_points[str(timestamp)] = {
-                    "t": timestamp,
-                    "value": value,
-                }
-
-            points = list(unique_points.values())
+            # The verified intraday endpoint returns one trading session;
+            # deduplicate points by timestamp across cursor pages.
+            points = list(all_points.values())
 
             if not points:
                 raise RuntimeError(
