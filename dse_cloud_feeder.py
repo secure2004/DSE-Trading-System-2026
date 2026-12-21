@@ -15,7 +15,7 @@
 #   -> Existing SME source: SME stocks
 #   -> ATB source: ATB stocks
 #   -> Combine DSE + SME + ATB
-#   -> DSE official index-history API: DSEX / DS30 / DSES
+#   -> DSE official index-intraday API: DSEX / DS30 / DSES
 #   -> Final validation
 #   -> YYYY/MM/DSE_EOD_YYYY-MM-DD.csv
 #
@@ -1489,7 +1489,10 @@ def get_dse_indices(
 
             # The verified intraday endpoint returns one trading session;
             # deduplicate points by timestamp across cursor pages.
-            points = list(all_points.values())
+            points = sorted(
+                all_points.values(),
+                key=lambda point: str(point["t"]),
+            )
 
             if not points:
                 raise RuntimeError(
