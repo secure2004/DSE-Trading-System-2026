@@ -1509,7 +1509,7 @@ def get_dse_indices(
             filtered_points = []
             for point in points:
                 timestamp = str(point["t"])
-                if re.search(r"\\d{4}-\\d{2}-\\d{2}", timestamp):
+                if re.search(r"\d{4}-\d{2}-\d{2}", timestamp):
                     point_date = timestamp[:10]
                     if point_date != trading_date:
                         continue
